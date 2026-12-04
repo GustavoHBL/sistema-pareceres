@@ -12,6 +12,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const CARGOS = ["Professor(a)", "Coordenadora Pedagógica", "Orientadora Educacional", "Secretária", "Diretora"];
+const TURNOS = ["Manhã", "Tarde"]; // "Período" da turma
 const MESES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
 const byNome = (a, b) => a.nome.localeCompare(b.nome, "pt-BR");
 const byNumero = (a, b) => (a.numero || 9999) - (b.numero || 9999) || (a.created || "").localeCompare(b.created || "");
@@ -26,7 +27,7 @@ const dataDoBanco = (v) => (v ? String(v).slice(0, 10) : "");
 function dataExtenso(ymd) {
   if (!ymd) return "";
   const [y, m, d] = ymd.split("-").map(Number);
-  return `${d} de ${MESES[m - 1]} de ${y}`;
+  return `${d} de ${MESES[m - 1].toLocaleLowerCase("pt-BR")} de ${y}`;
 }
 function dataCurta(ymd) {
   if (!ymd) return "";
@@ -37,6 +38,16 @@ function frase(t) {
   t = String(t || "").trim();
   if (!t) return "";
   return /[.!?;:]$/.test(t) ? t : t + ".";
+}
+// "PORTO ALEGRE" / "porto alegre" -> "Porto Alegre" ("de", "do", "da"... ficam minúsculos)
+// Usado só no Word/PDF (cidade, alunos, equipe, turma, sistema de avaliação); o cadastro fica como foi digitado.
+// "ANA-CLARA D'ÁVILA" -> "Ana-Clara D'Ávila"; números romanos ficam maiúsculos: "MATERNAL II" -> "Maternal II"
+function nomeProprio(t) {
+  const menores = ["de", "da", "do", "das", "dos", "e"];
+  const romano = /^(ii|iii|iv|vi|vii|viii|ix)$/;
+  return String(t || "").trim().toLocaleLowerCase("pt-BR").split(/\s+/)
+    .map((p, i) => (i > 0 && menores.includes(p) ? p : romano.test(p) ? p.toUpperCase() : p.replace(/(^|[-'’])(\p{L})/gu, (_, a, l) => a + l.toLocaleUpperCase("pt-BR"))))
+    .join(" ");
 }
 
 function toast(msg, err) {
@@ -160,7 +171,7 @@ const routes = {};
 async function router() {
   const h = location.hash.replace(/^#\/?/, "") || "pareceres";
   const [name, ...args] = h.split("/");
-  $$("#menu a").forEach((a) => a.classList.toggle("active", a.dataset.r === (name === "parecer" ? "pareceres" : name)));
+  $$("#menu a").forEach((a) => a.classList.toggle("active", a.dataset.r === ({ parecer: "pareceres", conselho: "conselhos" }[name] || name)));
   const main = $("#main");
   main.innerHTML = `<div class="empty">Carregando...</div>`;
   try {
@@ -227,12 +238,12 @@ routes.turmas = async (main) => {
     main.innerHTML = `
       <div class="page-head"><div><h1>Turmas</h1><p>Cada turma tem uma faixa etária (define os objetivos) e seus professores.</p></div>
         <div class="actions"><button class="pri" id="novo">+ Nova turma</button></div></div>
-      <div class="card"><table class="t"><thead><tr><th>Turma</th><th>Faixa etária</th><th>Professores</th><th>Alunos</th><th></th></tr></thead><tbody>
-      ${turmas.map((t) => `<tr><td><b>${esc(t.nome)}</b></td><td>${esc(nome(faixas, t.faixa)) || '<span class="badge warn">sem faixa</span>'}</td>
+      <div class="card"><table class="t"><thead><tr><th>Turma</th><th>Período</th><th>Faixa etária</th><th>Professores</th><th>Alunos</th><th></th></tr></thead><tbody>
+      ${turmas.map((t) => `<tr><td><b>${esc(t.nome)}</b></td><td>${esc(t.turno) || '<span class="hint">—</span>'}</td><td>${esc(nome(faixas, t.faixa)) || '<span class="badge warn">sem faixa</span>'}</td>
         <td>${(t.professores || []).map((id) => esc(nome(pessoas, id))).filter(Boolean).join(", ") || '<span class="hint">nenhum</span>'}</td>
         <td><a href="#/alunos/${t.id}">${alunos.filter((a) => a.turma === t.id).length}</a></td>
         <td class="act"><button class="sm" data-ch="${t.id}">📋 Chamada</button> <button class="sm" data-e="${t.id}">Editar</button> <button class="sm danger" data-d="${t.id}">Excluir</button></td></tr>`).join("") ||
-        `<tr><td colspan="5" class="empty">Nenhuma turma cadastrada.</td></tr>`}
+        `<tr><td colspan="6" class="empty">Nenhuma turma cadastrada.</td></tr>`}
       </tbody></table></div>`;
     $("#novo").onclick = () => editar();
     $$("[data-e]").forEach((b) => (b.onclick = () => editar(turmas.find((t) => t.id === b.dataset.e))));
@@ -264,7 +275,7 @@ routes.turmas = async (main) => {
         <label class="f">Ano<input type="text" inputmode="numeric" id="m_ano" value="${esc(ano0)}"></label></div>
         <label class="f">Orientadora Educacional<select id="m_ori"><option value="">(não informar)</option>${orientadoras.map((p) => `<option value="${p.id}" ${p.id === ori0 ? "selected" : ""}>${esc(p.nome)}</option>`).join("")}</select>
           ${orientadoras.length ? "" : '<span class="hint">Nenhuma orientadora cadastrada. Cadastre em "Professores e equipe".</span>'}</label>
-        <p class="hint" style="margin:0">${lista.length} aluno(s), em ordem de número. Os dias letivos são anotados à mão no cabeçalho.</p></div>`,
+        <p class="hint" style="margin:0">${lista.length} aluno(s), em ordem de número, e até 5 linhas em branco no fim para alunos que entrarem depois. Os dias letivos são anotados à mão no cabeçalho.</p></div>`,
       onOk: (b) => {
         const ano = $("#m_ano", b).value.trim();
         if (!/^\d{4}$/.test(ano)) { toast("Informe o ano com 4 dígitos.", true); return false; }
@@ -275,12 +286,12 @@ routes.turmas = async (main) => {
     sessionStorage.setItem("ch_mes", r.mes); sessionStorage.setItem("ch_ano", r.ano); sessionStorage.setItem("ch_ori", r.ori);
     imprimirChamada({
       escola: cfg.escola || "",
-      turma: t.nome,
+      turma: nomeProprio(t.nome),
       faixa: nome(faixas, t.faixa),
-      profs: (t.professores || []).map((id) => nome(pessoas, id)).filter(Boolean),
+      profs: (t.professores || []).map((id) => nomeProprio(nome(pessoas, id))).filter(Boolean),
       mes: MESES[r.mes], ano: r.ano,
-      orientadora: orientadoras.find((p) => p.id === r.ori)?.nome || "",
-    }, lista);
+      orientadora: nomeProprio(orientadoras.find((p) => p.id === r.ori)?.nome),
+    }, lista.map((a) => ({ ...a, nome: nomeProprio(a.nome) })));
   };
   const editar = async (t) => {
     const sel = new Set(t?.professores || []);
@@ -288,14 +299,16 @@ routes.turmas = async (main) => {
       title: t ? "Editar turma" : "Nova turma",
       body: `<div class="grid">
         <label class="f">Nome da turma<input type="text" id="m_nome" value="${esc(t?.nome)}" placeholder="Ex.: Berçário A"></label>
-        <label class="f">Faixa etária<select id="m_faixa"><option value="">Selecione...</option>${faixas.map((f) => `<option value="${f.id}" ${f.id === t?.faixa ? "selected" : ""}>${esc(f.nome)}</option>`).join("")}</select></label>
+        <div class="grid g2"><label class="f">Faixa etária<select id="m_faixa"><option value="">Selecione...</option>${faixas.map((f) => `<option value="${f.id}" ${f.id === t?.faixa ? "selected" : ""}>${esc(f.nome)}</option>`).join("")}</select></label>
+        <label class="f">Período<select id="m_turno"><option value="">Selecione...</option>${TURNOS.map((x) => `<option ${x === t?.turno ? "selected" : ""}>${x}</option>`).join("")}</select></label></div>
         <div class="f"><label class="f">Professores da turma</label>
           <div class="chips" id="m_profs">${pessoas.map((p) => `<label class="chip ${sel.has(p.id) ? "on" : ""}"><input type="checkbox" value="${p.id}" ${sel.has(p.id) ? "checked" : ""}>${esc(p.nome)}</label>`).join("") ||
           '<span class="hint">Nenhum professor cadastrado. Cadastre em "Professores e equipe".</span>'}</div></div></div>`,
       onOk: async (b) => {
-        const d = { nome: $("#m_nome", b).value.trim(), faixa: $("#m_faixa", b).value, professores: $$("#m_profs input:checked", b).map((i) => i.value) };
+        const d = { nome: $("#m_nome", b).value.trim(), faixa: $("#m_faixa", b).value, turno: $("#m_turno", b).value, professores: $$("#m_profs input:checked", b).map((i) => i.value) };
         if (!d.nome) { toast("Informe o nome da turma.", true); return false; }
         if (!d.faixa) { toast("Selecione a faixa etária.", true); return false; }
+        if (!d.turno) { toast("Selecione o período da turma (Manhã ou Tarde).", true); return false; }
         return t ? api.update("turmas", t.id, d) : api.create("turmas", d);
       },
     });
@@ -401,9 +414,12 @@ routes.objetivos = async (main) => {
   if (!faixas.some((f) => f.id === fx)) fx = faixas[0]?.id || "";
   if (!campos.some((c) => c.id === cp)) cp = campos[0]?.id || "";
   let editId = null;
+  const sel = new Set(); // objetivos marcados para excluir de uma vez
 
   const draw = () => {
     const lista = objetivos.filter((o) => o.faixa === fx && o.campo === cp);
+    [...sel].forEach((id) => { if (!lista.some((o) => o.id === id)) sel.delete(id); });
+    const todos = lista.length > 0 && lista.every((o) => sel.has(o.id));
     const cnt = (cid) => objetivos.filter((o) => o.faixa === fx && o.campo === cid).length;
     main.innerHTML = `
       <div class="page-head"><div><h1>Objetivos</h1><p>As respostas que aparecem como checklist em cada campo de experiência.</p></div>
@@ -411,9 +427,11 @@ routes.objetivos = async (main) => {
       <div class="card">
         <div class="filters"><label class="f">Faixa etária<select id="fx">${faixas.map((f) => `<option value="${f.id}" ${f.id === fx ? "selected" : ""}>${esc(f.nome)}</option>`).join("")}</select></label></div>
         <div class="tabs">${campos.map((c) => `<button class="tab ${c.id === cp ? "on" : ""}" data-cp="${c.id}">${esc(c.nome)}<span class="cnt">${cnt(c.id)}</span></button>`).join("")}</div>
-        <div class="toolbar"><div class="grow hint">${lista.length} objetivo(s) neste campo. Use as setas para mudar a ordem.</div>
+        <div class="toolbar">${lista.length ? `<label class="obj-todos" title="Marcar ou desmarcar todos deste campo"><input type="checkbox" id="seltodos" ${todos ? "checked" : ""}> Selecionar todos</label>` : ""}
+          <div class="grow hint">${lista.length} objetivo(s) neste campo. Use as setas para mudar a ordem.</div>
+          ${sel.size ? `<button class="danger" id="delsel">Excluir selecionados (${sel.size})</button>` : ""}
           <button id="colar">Colar vários</button><button class="pri" id="add">+ Novo objetivo</button></div>
-        <div id="olist">${lista.map((o, i) => `<div class="obj-row" data-id="${o.id}"><div class="num">${i + 1}</div>
+        <div id="olist">${lista.map((o, i) => `<div class="obj-row ${sel.has(o.id) ? "sel" : ""}" data-id="${o.id}"><input type="checkbox" class="obj-sel" title="Selecionar para excluir" ${sel.has(o.id) ? "checked" : ""}><div class="num">${i + 1}</div>
           ${editId === o.id ? `<textarea id="edtxt">${esc(o.texto)}</textarea>
             <div class="btns"><button class="sm pri" data-save>Salvar</button><button class="sm" data-cancel>Cancelar</button></div>`
           : `<div class="txt">${esc(o.texto)}</div>
@@ -421,8 +439,21 @@ routes.objetivos = async (main) => {
             <button class="sm" data-edit>Editar</button><button class="sm danger" data-del>Excluir</button></div>`}</div>`).join("") ||
           `<div class="empty">${faixas.length && campos.length ? "Nenhum objetivo neste campo ainda." : "Cadastre uma faixa etária e um campo de experiência."}</div>`}</div>
       </div>`;
-    $("#fx") && ($("#fx").onchange = (e) => { fx = e.target.value; sessionStorage.setItem("o_faixa", fx); draw(); });
-    $$("[data-cp]").forEach((b) => (b.onclick = () => { cp = b.dataset.cp; sessionStorage.setItem("o_campo", cp); editId = null; draw(); }));
+    $("#fx") && ($("#fx").onchange = (e) => { fx = e.target.value; sessionStorage.setItem("o_faixa", fx); sel.clear(); draw(); });
+    $$("[data-cp]").forEach((b) => (b.onclick = () => { cp = b.dataset.cp; sessionStorage.setItem("o_campo", cp); editId = null; sel.clear(); draw(); }));
+    $("#seltodos") && ($("#seltodos").onchange = (e) => { lista.forEach((o) => (e.target.checked ? sel.add(o.id) : sel.delete(o.id))); draw(); });
+    $$("#olist .obj-sel").forEach((c) => (c.onchange = () => { const id = c.closest(".obj-row").dataset.id; c.checked ? sel.add(id) : sel.delete(id); draw(); }));
+    $("#delsel") && ($("#delsel").onclick = async () => {
+      const alvo = lista.filter((o) => sel.has(o.id));
+      if (!alvo.length) return;
+      if (!(await confirmar(`Excluir <b>${alvo.length} objetivo(s)</b> selecionado(s)?<br><br>Eles também saem dos pareceres em que estavam marcados. Não dá para desfazer.`, `Excluir ${alvo.length}`))) return;
+      let feitos = 0;
+      try {
+        for (const o of alvo) { await api.del("objetivos", o.id); objetivos.splice(objetivos.indexOf(o), 1); sel.delete(o.id); feitos++; }
+        toast(`${feitos} objetivo(s) excluído(s).`);
+      } catch (e) { toast(`${feitos} excluído(s); erro no próximo: ${e.message}`, true); }
+      draw();
+    });
     $("#gfaixas").onclick = () => gerenciar("faixas", "Faixas etárias", faixas);
     $("#gcampos").onclick = () => gerenciar("campos", "Campos de experiência", campos);
     $("#add").onclick = async () => {
@@ -1103,9 +1134,9 @@ async function montarDados(parecerId, paIds) {
   ]);
   const objetivos = (await api.list("objetivos", { filter: `faixa=${q(turma.faixa || "")}` })).sort(byOrdem);
   campos.sort(byOrdem);
-  const nm = (id) => pessoas.find((p) => p.id === id)?.nome || "";
+  const nm = (id) => nomeProprio(pessoas.find((p) => p.id === id)?.nome);
   const geral = {
-    escola: P.escola, cidade: P.cidade, sistema: P.sistema, periodo: (P.periodo || "").toUpperCase(), turma: turma.nome,
+    escola: P.escola, cidade: nomeProprio(P.cidade), sistema: nomeProprio(P.sistema), periodo: (P.periodo || "").toUpperCase(), turma: nomeProprio(turma.nome),
     data: dataExtenso(dataDoBanco(P.data)), profs: (P.professores || []).map(nm).filter(Boolean),
     coord: nm(P.coordenadora), coord_port: P.coord_port, orient: nm(P.orientadora), orient_port: P.orient_port,
     sec: nm(P.secretaria), sec_port: P.sec_port, dir: nm(P.diretora), dir_port: P.dir_port,
@@ -1113,7 +1144,7 @@ async function montarDados(parecerId, paIds) {
   const alunos = pas
     .filter((pa) => !paIds || paIds.includes(pa.id))
     .map((pa) => ({
-      nome: pa.expand?.aluno?.nome || "",
+      nome: nomeProprio(pa.expand?.aluno?.nome),
       _ord: pa.expand?.aluno || {},
       observacao: pa.observacao || "",
       campos: campos.map((c) => ({ nome: c.nome, texto: objetivos.filter((o) => o.campo === c.id && (pa.objetivos || []).includes(o.id)).map((o) => frase(o.texto)).join(" ") })),
@@ -1133,7 +1164,7 @@ async function escolherEExportar(parecerId, tipo) {
     const box = document.createElement("div");
     box.innerHTML = `
       <div class="grid">
-        <label class="chip on" style="justify-content:flex-start;border-radius:8px"><input type="radio" name="modo" value="todos" checked> <b>Todos os alunos</b> <span class="hint">(${pas.length}, um por página, no mesmo arquivo)</span></label>
+        <label class="chip on" style="justify-content:flex-start;border-radius:8px"><input type="radio" name="modo" value="todos" checked> <b>Todos os alunos</b> <span class="hint">(${pas.length}, no mesmo arquivo, cada um começando numa folha nova)</span></label>
         <label class="chip" style="justify-content:flex-start;border-radius:8px"><input type="radio" name="modo" value="alguns"> <b>Escolher aluno(s)</b></label>
       </div>
       <div id="lista-al" style="display:none;margin-top:14px">
@@ -1179,37 +1210,39 @@ async function exportar(parecerId, tipo, paIds) {
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
       toast("Arquivo Word gerado. Veja na pasta Downloads.");
     } else {
-      imprimirPDF(geral, alunos, arq);
+      await imprimirPDF(geral, alunos, arq);
     }
   } catch (e) { console.error(e); toast(e.message, true); }
 }
 
-function imprimirPDF(g, alunos, arq) {
+async function imprimirPDF(g, alunos, arq) {
   const logo = window.MODELO_PARECER.arquivos["word/media/image1.png"];
   const sig = (nome, cargo, port) => `${nome !== null ? `<div class="ln"></div><div>${esc(cargo)}</div><div>${esc(nome)}</div>` : ""}${port !== undefined ? `<div>Portaria : ${esc(port)}</div>` : ""}`;
-  const profs = [0, 1, 2].map((i) => g.profs[i] ? `<div class="ln"></div><div style="font-size:10pt">Professor</div><div style="font-size:10pt">${esc(g.profs[i])}</div>` : "").join("");
+  const profs = [0, 1, 2].map((i) => g.profs[i] ? `<div class="ln"></div><div>Professor</div><div>${esc(g.profs[i])}</div>` : "").join("");
   const html = alunos.map((a) => `
     <div class="pp">
       <div class="logo"><img src="data:image/png;base64,${logo}"></div>
-      <table>
+      <table><tbody>
         <tr><td colspan="2" class="tit">PARECER DESCRITIVO PARCIAL EDUCAÇÃO INFANTIL</td></tr>
-        <tr><td colspan="2">Estabelecimento: ${esc(g.escola)}</td></tr>
+        <tr><td colspan="2">${esc(g.escola)}</td></tr>
         <tr><td style="width:62%">Aluno (a): ${esc(a.nome)}</td><td>Turma: ${esc(g.turma)}</td></tr>
-        <tr><td colspan="2"><b>SISTEMA DE AVALIAÇÃO PROGRESSÃO CONTINUADA:</b> ${esc(g.sistema)}</td></tr>
+        <tr><td colspan="2"><b>SISTEMA DE AVALIAÇÃO:</b> ${esc(g.sistema)}</td></tr>
         <tr><td colspan="2">
           <div class="tit" style="margin:6px 0">PARECER DESCRITIVO PARCIAL ${esc(g.periodo)}</div>
           <div class="c" style="margin-bottom:10px">Parecer Descritivo emitido pelos professores, de acordo com os saberes e conhecimentos e campos de experiências do ${esc(g.turma)}</div>
           ${a.campos.map((c) => `<div class="campo">${esc(c.nome)}:</div><div class="txt">${esc(c.texto) || "&nbsp;"}</div>`).join('<div class="linha">&nbsp;</div>')}
           <div style="margin:0 0 4px"><div class="linha">&nbsp;</div><b>Observação:</b> ${esc(a.observacao).replace(/\n/g, "<br>")}</div>
         </td></tr>
+        </tbody><tbody class="assin">
         <tr><td><b>Local:</b> ${esc(g.cidade)}</td><td><b>Data:</b> ${esc(g.data)}</td></tr>
         <tr><td rowspan="2" class="sig profs">${profs}</td><td class="sig">${sig(g.coord, "Coordenadora Pedagógica", g.coord_port)}</td></tr>
         <tr><td class="sig">${sig(g.orient, "Orientadora Educacional", g.orient_port)}</td></tr>
         <tr><td class="sig">${sig(g.sec, "Secretária", g.sec_port)}</td><td class="sig">${sig(g.dir, "Diretora", g.dir_port)}</td></tr>
-      </table>
+      </tbody></table>
       <div class="ciencia">Ciência do(a) Responsável pelo(a) aluno(a): ____________________________________________</div>
     </div>`).join("");
   $("#print-root").innerHTML = html;
+  await folhasPares($("#print-root"));
   const titulo = document.title;
   document.title = arq; // nome sugerido do PDF
   const fim = () => { document.title = titulo; window.removeEventListener("afterprint", fim); };
@@ -1218,11 +1251,69 @@ function imprimirPDF(g, alunos, arq) {
   setTimeout(() => window.print(), 300);
 }
 
+// Impressão frente e verso: cada aluno precisa ocupar um número PAR de páginas,
+// para o próximo aluno começar sempre numa folha nova. Mede quantas páginas cada
+// parecer ocupa e, se der ímpar (1, 3...), coloca uma página em branco depois dele.
+// O último aluno não recebe página em branco.
+async function folhasPares(root) {
+  root.style.cssText = "display:block;position:absolute;left:-10000px;top:0;width:210mm;visibility:hidden";
+  try {
+    await Promise.all($$("img", root).map((i) => (i.decode ? i.decode().catch(() => {}) : null)));
+    const pps = $$(".pp", root);
+    pps.forEach((pp, i) => {
+      if (i === pps.length - 1) return;
+      const paginas = contarPaginas(pp);
+      pp.dataset.paginas = paginas;
+      if (paginas % 2) pp.insertAdjacentHTML("afterend", '<div class="pp-branco"></div>');
+    });
+  } finally {
+    root.style.cssText = "";
+  }
+}
+
+// Simula a divisão em páginas A4 como o navegador faz na impressão: uma linha de texto
+// não é cortada ao meio; se não couber no fim da página, vai inteira para a próxima.
+function contarPaginas(pp) {
+  const mm = 96 / 25.4; // pixels por milímetro
+  const PAG = 297 * mm, MARGEM = 10 * mm, UTIL = PAG - 2 * MARGEM; // 10 mm em cima e embaixo em cada página
+  const topo = pp.getBoundingClientRect().top;
+  const blocos = []; // [início, fim] de cada linha/imagem, medidos a partir do topo do parecer
+  const rg = document.createRange();
+  const w = document.createTreeWalker(pp, NodeFilter.SHOW_TEXT);
+  const caixa = (e) => { const r = e.getBoundingClientRect(); blocos.push([r.top - topo, r.bottom - topo]); };
+  const inteiros = $$(".assin", pp); // partes que não são divididas entre duas páginas
+  inteiros.forEach(caixa);
+  for (let n; (n = w.nextNode()); ) {
+    if (!/[^ \t\r\n]/.test(n.textContent)) continue; // ignora só espaços de formatação do HTML
+    if (inteiros.some((e) => e.contains(n))) continue;
+    rg.selectNodeContents(n);
+    for (const r of rg.getClientRects()) if (r.height) blocos.push([r.top - topo, r.bottom - topo]);
+  }
+  $$("img", pp).forEach(caixa);
+  blocos.sort((x, y) => x[0] - y[0]);
+  let pag = 1, desloc = 0, fim = MARGEM + UTIL;
+  for (const [ini, f] of blocos) {
+    if (f + desloc > fim + 0.5) {
+      pag++;
+      const novoTopo = (pag - 1) * PAG + MARGEM;
+      desloc = novoTopo - ini;
+      fim = novoTopo + UTIL;
+    }
+  }
+  return pag;
+}
+
 function imprimirChamada(g, alunos) {
   const DIAS = 22;
   const cel = '<td class="d"></td>'.repeat(DIAS);
+  // linhas em branco no fim, para aluno que entrar depois: até 5, sem passar de uma folha
+  // (numa folha cabem 28 linhas; se a turma já não couber, vão as 5 na folha seguinte)
+  const CABEM = 28;
+  const vazias = alunos.length >= CABEM ? 5 : Math.min(5, CABEM - alunos.length);
+  const ultimo = Math.max(alunos.length, ...alunos.map((a) => Number(a.numero) || 0));
+  const brancas = Array.from({ length: vazias }, (_, i) => `<tr><td class="n">${ultimo + i + 1}</td><td class="nm"></td>${cel}</tr>`).join("");
   // altura da linha: diminui um pouco com muitos alunos para caber numa folha (mínimo 5 mm)
-  const rh = Math.max(5, Math.min(6.4, 124 / alunos.length)).toFixed(2);
+  const rh = Math.max(5, Math.min(6.4, 124 / (alunos.length + vazias))).toFixed(2);
   $("#print-root").innerHTML = `
     <div class="ch" style="--rh:${rh}mm">
       <div class="ch-top">${g.escola ? `<div class="ch-esc">${esc(g.escola)}</div>` : ""}<div class="ch-tit">LISTA DE CHAMADA</div></div>
@@ -1238,7 +1329,7 @@ function imprimirChamada(g, alunos) {
           <tr><th class="n" rowspan="2">Nº</th><th class="nm" rowspan="2">Nome do aluno</th><th colspan="${DIAS}">Dias letivos (anote o dia no quadro)</th></tr>
           <tr class="dia">${'<th class="d"></th>'.repeat(DIAS)}</tr>
         </thead>
-        <tbody>${alunos.map((a) => `<tr><td class="n">${esc(a.numero ?? "")}</td><td class="nm">${esc(a.nome)}</td>${cel}</tr>`).join("")}</tbody>
+        <tbody>${alunos.map((a) => `<tr><td class="n">${esc(a.numero ?? "")}</td><td class="nm">${esc(a.nome)}</td>${cel}</tr>`).join("")}${brancas}</tbody>
       </table>
       <div class="ch-leg">Legenda sugerida: <b>•</b> ou <b>P</b> = presente &nbsp; <b>F</b> = falta &nbsp; <b>FJ</b> = falta justificada</div>
       <div class="ch-foot">
@@ -1248,6 +1339,371 @@ function imprimirChamada(g, alunos) {
     </div>`;
   const titulo = document.title;
   document.title = `Chamada - ${g.turma} - ${g.mes} ${g.ano}`; // nome sugerido do PDF
+  const fim = () => { document.title = titulo; window.removeEventListener("afterprint", fim); };
+  window.addEventListener("afterprint", fim);
+  toast('Na janela de impressão, escolha "Salvar como PDF".');
+  setTimeout(() => window.print(), 300);
+}
+
+// ================= CONSELHO (ficha do pré-conselho) =================
+const AREAS_CONSELHO = [
+  { k: "afetividade", nome: "Afetividade/ Socialização", desc: "(autonomia, participação, autocuidados e socialização)." },
+  { k: "cognitiva", nome: "Área Cognitiva", desc: "(atenção, percepção, sensação, memória, concentração, raciocínio)." },
+  { k: "linguagem", nome: "Linguagem oral", desc: "(compreensão, articulação, vocabulário, organização do pensamento)" },
+  { k: "psicomotora", nome: "Estruturas Psicomotoras", desc: "(Consciência e imagem corporal, coordenação motora global, coordenação motora fina, lateralidade, equilíbrio, organização espaço-temporal)." },
+];
+const CONCEITOS = [["O", "Ótimo"], ["B", "Bom"], ["ED", "Em desenvolvimento"], ["CD", "Com dificuldade"], ["-", "Não avaliado"]];
+const SITUACOES = ["TRANSFERIDO", "TRANSFERIDA", "REMANEJADO", "REMANEJADA", "DESISTENTE"];
+const conselhoCompleto = (ca) => !!(ca.situacao || "").trim() || AREAS_CONSELHO.every((a) => ca[a.k]);
+
+// ---------- lista ----------
+routes.conselhos = async (main) => {
+  const [todos, turmas, cas, periodos] = await Promise.all([api.list("conselhos", { sort: "-data,-created" }), api.list("turmas"), api.list("conselho_alunos"), getPeriodos()]);
+  const turma = (id) => turmas.find((t) => t.id === id);
+  const nomesPer = periodos.map((p) => p.nome);
+  todos.forEach((c) => { if (c.periodo && !nomesPer.includes(c.periodo)) nomesPer.push(c.periodo); });
+  let fp = sessionStorage.getItem("f_periodo") || "";
+  if (fp && !nomesPer.includes(fp)) fp = "";
+  const lista = todos.filter((c) => !fp || c.periodo === fp);
+  main.innerHTML = `
+    <div class="page-head"><div><h1>Pré-conselho</h1><p>Ficha do pré-conselho de cada turma: faltas e avaliação de cada aluno por área.</p></div>
+      <div class="actions"><button class="pri" id="novo">+ Nova ficha</button></div></div>
+    <div class="card">
+      <div class="filters"><label class="f">Período<select id="fp"><option value="">Todos os períodos</option>${nomesPer.map((n) => `<option ${n === fp ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label></div>
+      <table class="t"><thead><tr><th>Turma</th><th>Período</th><th>Data</th><th>Preenchimento</th><th></th></tr></thead><tbody>
+    ${lista.map((c) => {
+      const l = cas.filter((x) => x.conselho === c.id);
+      const feitos = l.filter(conselhoCompleto).length;
+      const pct = l.length ? Math.round((feitos / l.length) * 100) : 0;
+      const t = turma(c.turma);
+      return `<tr><td><b>${esc(t?.nome || "(turma excluída)")}</b>${t?.turno ? ` <span class="badge gray">${esc(t.turno)}</span>` : ""}</td><td>${esc(c.periodo)}</td><td>${dataCurta(dataDoBanco(c.data))}</td>
+        <td><div style="display:flex;align-items:center;gap:10px"><div class="progress" style="width:110px"><div style="width:${pct}%"></div></div><span class="hint">${feitos}/${l.length} alunos</span></div></td>
+        <td class="act"><button class="sm pri" data-open="${c.id}">Abrir</button> <button class="sm" data-word="${c.id}">Word</button> <button class="sm" data-pdf="${c.id}">PDF</button> <button class="sm danger" data-d="${c.id}">Excluir</button></td></tr>`;
+    }).join("") || `<tr><td colspan="5" class="empty">${todos.length ? "Nenhuma ficha neste período." : "Nenhuma ficha ainda. Clique em <b>+ Nova ficha</b> para começar."}</td></tr>`}
+    </tbody></table></div>`;
+  $("#fp").onchange = (e) => { sessionStorage.setItem("f_periodo", e.target.value); router(); };
+  $("#novo").onclick = () => (location.hash = "#/conselho/novo");
+  $$("[data-open]").forEach((b) => (b.onclick = () => (location.hash = "#/conselho/" + b.dataset.open)));
+  $$("[data-word]").forEach((b) => (b.onclick = () => escolherImpressaoConselho(b.dataset.word, "word")));
+  $$("[data-pdf]").forEach((b) => (b.onclick = () => escolherImpressaoConselho(b.dataset.pdf, "pdf")));
+  $$("[data-d]").forEach((b) => (b.onclick = async () => {
+    const c = lista.find((x) => x.id === b.dataset.d);
+    if (!(await confirmar(`Excluir a ficha do pré-conselho de <b>${esc(turma(c.turma)?.nome || "")}</b> (${esc(c.periodo)})? Tudo o que foi preenchido nela será perdido.`))) return;
+    try { await api.del("conselhos", c.id); toast("Ficha excluída."); router(); } catch (e) { toast(e.message, true); }
+  }));
+};
+
+// ---------- cadastro + preenchimento ----------
+routes.conselho = async (main, id) => {
+  const novo = !id || id === "novo";
+  const [cfg, turmas, pessoas, periodos] = await Promise.all([getConfig(), api.list("turmas"), api.list("pessoas"), getPeriodos()]);
+  turmas.sort(byNome); pessoas.sort(byNome);
+  const C = novo
+    ? { cidade: cfg.cidade, periodo: sessionStorage.getItem("f_periodo") || cfg.periodo_padrao || periodos[0]?.nome || "", data: dataParaBanco(hoje()), professores: [], desenvolvimento: "" }
+    : await api.get("conselhos", id);
+  const porCargo = (c) => pessoas.filter((p) => p.cargo === c);
+  const pessoa = (pid) => pessoas.find((p) => p.id === pid);
+  if (novo) {
+    // se só houver uma pessoa no cargo, já seleciona
+    [["diretora", CARGOS[4]], ["coordenadora", CARGOS[1]], ["orientadora", CARGOS[2]]].forEach(([k, c]) => {
+      const l = porCargo(c); if (l.length === 1) C[k] = l[0].id;
+    });
+  }
+  const turmaAtual = () => turmas.find((t) => t.id === C.turma);
+  const selPessoa = (campo, cargo) => `<label class="f">${cargo}<select data-k="${campo}"><option value="">Selecione...</option>${porCargo(cargo).map((p) => `<option value="${p.id}" ${p.id === C[campo] ? "selected" : ""}>${esc(p.nome)}</option>`).join("")}</select></label>`;
+  const profsChips = () => {
+    const t = turmaAtual();
+    if (!t) return `<span class="hint">Selecione a turma para ver os professores dela.</span>`;
+    const l = (t.professores || []).map(pessoa).filter(Boolean);
+    if (!l.length) return `<span class="hint">Esta turma não tem professores. Vincule em <a href="#/turmas">Turmas</a>.</span>`;
+    const sel = new Set(C.professores || []);
+    return l.map((p) => `<label class="chip ${sel.has(p.id) ? "on" : ""}"><input type="checkbox" value="${p.id}" ${sel.has(p.id) ? "checked" : ""}>${esc(p.nome)}</label>`).join("");
+  };
+  const t0 = turmaAtual();
+
+  main.innerHTML = `
+    <div class="page-head"><div><a href="#/conselhos" class="hint">← Voltar para o pré-conselho</a><h1>${novo ? "Nova ficha do pré-conselho" : "Pré-conselho — " + esc(t0?.nome || "")}</h1>
+      ${novo ? "<p>Preencha o cadastro inicial. Depois, preencha cada aluno.</p>" : ""}</div>
+      <div class="actions">${novo ? "" : `<span class="save-state" id="st"></span><button id="bword">⬇ Baixar Word</button><button id="bpdf">⬇ Gerar PDF</button>`}</div></div>
+    <div class="card" id="cab">
+      <div class="collapse-head"><h2 style="margin:0">Cadastro inicial</h2>${novo ? "" : `<button class="sm ghost" id="cab-t">Mostrar / ocultar</button>`}</div>
+      ${novo ? "" : `<div class="summary-line" id="cab-sum"></div>`}
+      <div id="cab-b" style="margin-top:14px; ${novo ? "" : "display:none"}">
+        <div class="grid g4">
+          <label class="f">Turma<select data-k="turma" ${novo ? "" : "disabled title='A turma não pode ser alterada depois de criada a ficha'"}><option value="">Selecione...</option>${turmas.map((t) => `<option value="${t.id}" ${t.id === C.turma ? "selected" : ""}>${esc(t.nome)}${t.turno ? " (" + esc(t.turno) + ")" : ""}</option>`).join("")}</select></label>
+          <label class="f">Trimestre<select data-k="periodo">${C.periodo ? "" : '<option value="">Selecione...</option>'}${opcoesPeriodo(periodos, C.periodo)}</select></label>
+          <label class="f">Data<input type="date" data-k="data" value="${dataDoBanco(C.data)}"></label>
+          <label class="f">Local (Cidade)<input type="text" data-k="cidade" value="${esc(C.cidade)}"></label>
+        </div>
+        <div class="f" style="margin-top:16px"><label class="f">Professores <span class="hint">(somente os da turma)</span></label><div class="chips" id="profs">${profsChips()}</div></div>
+        <div class="grid g3" style="margin-top:16px">
+          ${selPessoa("diretora", CARGOS[4])}
+          ${selPessoa("coordenadora", CARGOS[1])}
+          ${selPessoa("orientadora", CARGOS[2])}
+        </div>
+        <p class="hint" style="margin:12px 0 0">O período da turma (Manhã ou Tarde) vem do cadastro da turma, em <a href="#/turmas">Turmas</a>.</p>
+        ${novo ? `<div style="margin-top:18px"><button class="pri" id="criar">Criar ficha e preencher alunos →</button></div>` : ""}
+      </div>
+    </div>
+    ${novo ? "" : `<div class="card"><label class="f">Desenvolvimento geral da turma
+      <textarea id="desenv" rows="3" placeholder="Ex.: De acordo com a faixa etária, o desenvolvimento geral da turma está bom.">${esc(C.desenvolvimento)}</textarea></label></div>
+    <div id="cs-area"></div>`}`;
+
+  const cab = $("#cab");
+  const resumo = () => {
+    const s = $("#cab-sum"); if (!s) return;
+    const profs = (C.professores || []).map((i) => pessoa(i)?.nome).filter(Boolean).join(", ");
+    const t = turmaAtual();
+    s.textContent = `${C.periodo || ""} · ${t?.turno ? "Período: " + t.turno + " · " : ""}${dataCurta(dataDoBanco(C.data))} · Professores: ${profs || "—"}`;
+  };
+  resumo();
+  if (!novo) $("#cab-t").onclick = () => { const b = $("#cab-b"); b.style.display = b.style.display === "none" ? "" : "none"; };
+
+  let salvaTimer;
+  const st = (t, ok) => { const e = $("#st"); if (e) { e.textContent = t; e.className = "save-state" + (ok ? " ok" : ""); } };
+  const salvarCab = () => {
+    if (novo) return;
+    clearTimeout(salvaTimer);
+    st("Salvando...");
+    salvaTimer = setTimeout(async () => {
+      try {
+        const { id: _i, collectionId, collectionName, created, updated, expand, turma, ...d } = C;
+        await api.update("conselhos", id, d);
+        st("✓ Salvo", true); resumo();
+      } catch (e) { st(""); toast(e.message, true); }
+    }, 500);
+  };
+  cab.addEventListener("input", (e) => {
+    const k = e.target.dataset.k; if (!k) return;
+    C[k] = k === "data" ? dataParaBanco(e.target.value) : e.target.value;
+    if (e.target.tagName !== "SELECT") salvarCab();
+  });
+  cab.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.closest("#profs")) {
+      C.professores = $$("#profs input:checked").map((i) => i.value);
+      $("#profs").innerHTML = profsChips(); salvarCab(); return;
+    }
+    const k = t.dataset.k; if (!k) return;
+    C[k] = k === "data" ? dataParaBanco(t.value) : t.value;
+    if (k === "turma") {
+      C.professores = (turmaAtual()?.professores || []).filter((pid) => pessoa(pid));
+      $("#profs").innerHTML = profsChips();
+    }
+    salvarCab();
+  });
+
+  if (novo) {
+    $("#criar").onclick = async (ev) => {
+      if (!C.turma) return toast("Selecione a turma.", true);
+      if (!C.periodo) return toast("Selecione o trimestre. Cadastre em Períodos, se precisar.", true);
+      const alunos = (await api.list("alunos", { filter: `turma=${q(C.turma)}` })).sort(byNumero);
+      if (!alunos.length) return toast("Esta turma não tem alunos cadastrados.", true);
+      ev.target.disabled = true;
+      try {
+        const r = await api.create("conselhos", C);
+        for (const a of alunos) await api.create("conselho_alunos", { conselho: r.id, aluno: a.id });
+        toast("Ficha criada!");
+        location.hash = "#/conselho/" + r.id;
+      } catch (e) { ev.target.disabled = false; toast(e.message, true); }
+    };
+    return;
+  }
+
+  $("#desenv").addEventListener("input", (e) => { C.desenvolvimento = e.target.value; salvarCab(); });
+  $("#bword").onclick = () => escolherImpressaoConselho(id, "word");
+  $("#bpdf").onclick = () => escolherImpressaoConselho(id, "pdf");
+  await preencherConselho($("#cs-area"), C, st);
+};
+
+async function preencherConselho(area, C, st) {
+  const [cas, alunosTurma] = await Promise.all([
+    api.list("conselho_alunos", { filter: `conselho=${q(C.id)}`, expand: "aluno" }),
+    api.list("alunos", { filter: `turma=${q(C.turma)}` }),
+  ]);
+  const ordena = () => cas.sort((a, b) => byNumero(a.expand?.aluno || {}, b.expand?.aluno || {}));
+  ordena();
+  // na tela aparece o nome inteiro; a sigla (O, B, ED, CD) só na impressão
+  const opcoes = (v) => `<option value=""></option>${CONCEITOS.map(([c, n]) => `<option value="${c}" ${c === v ? "selected" : ""}>${n}</option>`).join("")}`;
+  const timers = {};
+  const salvar = (ca, campos) => {
+    Object.assign(ca, campos);
+    clearTimeout(timers[ca.id]);
+    st("Salvando...");
+    timers[ca.id] = setTimeout(async () => {
+      try {
+        const d = { faltas: ca.faltas || "", situacao: ca.situacao || "" };
+        AREAS_CONSELHO.forEach((a) => (d[a.k] = ca[a.k] || ""));
+        await api.update("conselho_alunos", ca.id, d);
+        st("✓ Salvo", true); contador();
+      } catch (e) { st(""); toast(e.message, true); }
+    }, 400);
+  };
+  const contador = () => { const e = $("#cs-cont"); if (e) e.textContent = `${cas.filter(conselhoCompleto).length} de ${cas.length} alunos preenchidos`; };
+
+  const draw = () => {
+    const faltando = alunosTurma.filter((a) => !cas.some((ca) => ca.aluno === a.id));
+    area.innerHTML = `
+      <div class="card">
+        <div class="card-head"><h2>Alunos <span class="hint" id="cs-cont"></span></h2>
+          ${faltando.length ? `<button class="sm" id="cs-novos">+ Incluir ${faltando.length} aluno(s) novo(s) da turma</button>` : ""}</div>
+        <p class="hint" style="margin-top:0">Na ficha impressa, as respostas saem abreviadas: <b>O</b> Ótimo · <b>B</b> Bom · <b>ED</b> Em desenvolvimento · <b>CD</b> Com dificuldade · <b>-</b> Não avaliado.
+          Se o aluno foi transferido ou remanejado, escreva em <b>Situação</b>: ela aparece na ficha no lugar das notas.</p>
+        <div class="cs-wrap"><table class="t cs-grid"><thead>
+          <tr><th>Nº</th><th>Estudante</th><th>Faltas</th>${AREAS_CONSELHO.map((a) => `<th>${esc(a.nome)}<span class="cs-desc">${esc(a.desc)}</span></th>`).join("")}<th>Situação</th></tr>
+          <tr class="cs-todos"><td></td><td class="hint">Preencher os que estão em branco:</td><td></td>
+            ${AREAS_CONSELHO.map((a) => `<td><select data-todos="${a.k}" title="Preenche este campo para todos os alunos que ainda estão em branco"><option value="">Escolha…</option>${CONCEITOS.map(([c, n]) => `<option value="${c}">${n}</option>`).join("")}</select></td>`).join("")}<td></td></tr>
+        </thead><tbody>
+          ${cas.map((ca) => `<tr data-id="${ca.id}" class="${(ca.situacao || "").trim() ? "cs-sit" : ""}">
+            <td><span class="badge gray">${esc(ca.expand?.aluno?.numero ?? "")}</span></td>
+            <td class="cs-nome">${esc(ca.expand?.aluno?.nome || "(aluno excluído)")}</td>
+            <td><input type="text" inputmode="numeric" class="cs-faltas" data-f="faltas" value="${esc(ca.faltas)}"></td>
+            ${AREAS_CONSELHO.map((a) => `<td><select data-f="${a.k}">${opcoes(ca[a.k])}</select></td>`).join("")}
+            <td><input type="text" list="cs-situacoes" data-f="situacao" value="${esc(ca.situacao)}" placeholder="—"></td></tr>`).join("") ||
+            `<tr><td colspan="${4 + AREAS_CONSELHO.length}" class="empty">Nenhum aluno nesta ficha.</td></tr>`}
+        </tbody></table></div>
+        <datalist id="cs-situacoes">${SITUACOES.map((s) => `<option value="${s}">`).join("")}</datalist>
+      </div>`;
+    contador();
+    const novos = $("#cs-novos");
+    if (novos) novos.onclick = async () => {
+      novos.disabled = true;
+      try {
+        for (const a of faltando) { const r = await api.create("conselho_alunos", { conselho: C.id, aluno: a.id }); r.expand = { aluno: a }; cas.push(r); }
+        ordena(); draw(); toast(`${faltando.length} aluno(s) incluído(s).`);
+      } catch (e) { novos.disabled = false; toast(e.message, true); }
+    };
+    area.querySelector("tbody").addEventListener("input", (e) => {
+      const f = e.target.dataset.f; if (!f) return;
+      const tr = e.target.closest("tr"); const ca = cas.find((x) => x.id === tr.dataset.id);
+      let v = e.target.value;
+      if (f === "situacao") { v = v.toLocaleUpperCase("pt-BR"); if (e.target.value !== v) { const p = e.target.selectionStart; e.target.value = v; e.target.setSelectionRange(p, p); } tr.classList.toggle("cs-sit", !!v.trim()); }
+      salvar(ca, { [f]: v });
+    });
+    $$("[data-todos]", area).forEach((sel) => (sel.onchange = async () => {
+      const k = sel.dataset.todos, v = sel.value; sel.value = "";
+      if (!v) return;
+      const alvo = cas.filter((ca) => !ca[k] && !(ca.situacao || "").trim());
+      if (!alvo.length) return toast("Todos os alunos já têm este campo preenchido.");
+      const nomeArea = AREAS_CONSELHO.find((a) => a.k === k).nome;
+      if (!(await confirmar(`Marcar <b>${CONCEITOS.find(([c]) => c === v)[1]}</b> em <b>${esc(nomeArea)}</b> para ${alvo.length} aluno(s) que estão em branco?`, "Preencher"))) return;
+      alvo.forEach((ca) => { const s = $(`tr[data-id="${ca.id}"] select[data-f="${k}"]`, area); if (s) s.value = v; salvar(ca, { [k]: v }); });
+    }));
+  };
+  draw();
+}
+
+// ---------- impressão ----------
+async function escolherImpressaoConselho(id, tipo) {
+  const word = tipo === "word";
+  const modo = await modal({
+    title: word ? "Baixar Word" : "Gerar PDF / Imprimir",
+    okText: word ? "Baixar Word" : "Gerar PDF",
+    body: `<div class="grid">
+      <label class="chip on" style="justify-content:flex-start;border-radius:8px"><input type="radio" name="modo" value="preenchida" checked> <b>Ficha preenchida</b> <span class="hint">(com o que já foi marcado no sistema)</span></label>
+      <label class="chip" style="justify-content:flex-start;border-radius:8px"><input type="radio" name="modo" value="branco"> <b>Ficha em branco</b> <span class="hint">(só os nomes, para preencher à mão)</span></label></div>`,
+    onOk: (b) => $("input[name=modo]:checked", b).value,
+  });
+  if (!modo) return;
+  try {
+    if (word) await baixarConselhoWord(id, modo === "branco");
+    else await imprimirConselho(id, modo === "branco");
+  } catch (e) { console.error(e); toast(e.message, true); }
+}
+document.addEventListener("change", (e) => {
+  if (e.target.matches('.modal input[name=modo]')) $$('.modal input[name=modo]').forEach((r) => r.closest(".chip").classList.toggle("on", r.checked));
+});
+
+// Dados da ficha, usados no PDF e no Word (as respostas saem abreviadas: O, B, ED, CD)
+async function montarConselho(id, branco) {
+  const C = await api.get("conselhos", id);
+  const [turma, pessoas, cas] = await Promise.all([
+    api.get("turmas", C.turma), api.list("pessoas"),
+    api.list("conselho_alunos", { filter: `conselho=${q(id)}`, expand: "aluno" }),
+  ]);
+  cas.sort((a, b) => byNumero(a.expand?.aluno || {}, b.expand?.aluno || {}));
+  const nm = (pid) => nomeProprio(pessoas.find((p) => p.id === pid)?.nome);
+  const up = (t) => String(t || "").toLocaleUpperCase("pt-BR");
+  const profs = (C.professores || []).map(nm).filter(Boolean);
+  const local = [nomeProprio(C.cidade), dataExtenso(dataDoBanco(C.data))].filter(Boolean).join(", ");
+  return {
+    periodo: up(C.periodo), turma: nomeProprio(turma.nome), turmaNome: turma.nome, periodoNome: C.periodo || "", turno: up(turma.turno),
+    profs: profs.join(" / "), nProfs: profs.length,
+    desenvolvimento: branco ? "" : C.desenvolvimento || "",
+    local: local ? local + "." : "",
+    diretora: nm(C.diretora), coord: nm(C.coordenadora), orient: nm(C.orientadora),
+    areas: AREAS_CONSELHO.map((a) => ({ nome: a.nome, desc: a.desc })),
+    linhas: cas.map((ca, i) => ({
+      n: String(ca.expand?.aluno?.numero ?? i + 1).padStart(2, "0"),
+      nome: nomeProprio(ca.expand?.aluno?.nome),
+      faltas: branco ? "" : ca.faltas || "",
+      situacao: up(ca.situacao).trim(),
+      notas: AREAS_CONSELHO.map((a) => (branco ? "" : ca[a.k] || "")),
+    })),
+    arq: `Pré-conselho - ${turma.nome} - ${C.periodo || ""}${branco ? " (em branco)" : ""}`.replace(/[\\/:*?"<>|]/g, "-").trim(),
+  };
+}
+
+async function baixarConselhoWord(id, branco) {
+  const d = await montarConselho(id, branco);
+  d.imgs = await Promise.all(["img/brasao-parana.png", "img/brasao-paicandu.png"].map(async (u) => {
+    const r = await fetch(u);
+    if (!r.ok) throw new Error("Não foi possível carregar a imagem " + u);
+    const blob = await r.blob();
+    const bmp = await createImageBitmap(blob);
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), w: bmp.width, h: bmp.height };
+  }));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(gerarConselhoDocx(d)); a.download = d.arq + ".docx";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast("Arquivo Word gerado. Veja na pasta Downloads.");
+}
+
+async function imprimirConselho(id, branco) {
+  const d = await montarConselho(id, branco);
+  const cel = (v) => `<td class="c">${esc(v)}</td>`;
+  const linhas = d.linhas.map((l) => {
+    const notas = l.situacao
+      ? `<td class="c b">${esc(l.situacao)}</td>${"<td></td>".repeat(AREAS_CONSELHO.length - 1)}`
+      : l.notas.map(cel).join("");
+    return `<tr><td class="c">${l.n}</td><td class="nm">${esc(l.nome)}</td><td class="c">${esc(l.faltas)}</td>${notas}</tr>`;
+  }).join("");
+  const ass = (cargo, nome) => `<div><div class="ln"></div><div>${esc(cargo)}</div><div>${esc(nome)}</div></div>`;
+  const linhasProf = Math.max(1, d.nProfs);
+  $("#print-root").innerHTML = `
+    <div class="cs">
+      <table class="cs-pg"><thead><tr><td>
+        <div class="cs-cab"><img src="img/brasao-parana.png" alt=""><div class="cs-cab-t"><div class="cs-est">E S T A D O &nbsp; D O &nbsp; P A R A N Á</div>
+          <div>SECRETARIA DE ESTADO DA EDUCAÇÃO</div><div class="p">PREFEITURA DO MUNICÍPIO DE PAIÇANDU</div><div class="p">FUNDAÇÃO DE EDUCAÇÃO DE PAIÇANDU</div></div>
+          <img src="img/brasao-paicandu.png" alt=""></div>
+      </td></tr></thead><tbody><tr><td>
+        <div class="cs-tit">EDUCAÇÃO INFANTIL | FICHA DO PRÉ CONSELHO: ${esc(d.periodo)}</div>
+        <table class="cs-info">
+          <tr><td class="a"><b>PROFESSORES(AS):</b> ${esc(d.profs)}</td><td class="b"><b>TURMA:</b> ${esc(d.turma)}</td><td class="c"><b>PERÍODO:</b> ${esc(d.turno)}</td></tr>
+          <tr><td colspan="3"><b>DESENVOLVIMENTO GERAL DA TURMA:</b> ${esc(d.desenvolvimento).replace(/\n/g, "<br>")}</td></tr>
+        </table>
+        <div class="cs-leg">Legenda: (O) Ótimo &nbsp;(B) Bom &nbsp;(ED) Em desenvolvimento &nbsp;(CD) Com dificuldade</div>
+        <table class="cs-t">
+          <thead><tr><th class="n">Nº</th><th class="nm">ESTUDANTE/ ALUNOS (AS)</th><th class="f">Faltas</th>
+            ${AREAS_CONSELHO.map((a) => `<th><b>${esc(a.nome)}</b><span>${esc(a.desc)}</span></th>`).join("")}</tr></thead>
+          <tbody>${linhas}</tbody>
+        </table>
+        <div class="cs-obs">* Assinatura legível</div>
+        <div class="cs-fim">
+          <div class="cs-data">${esc(d.local)}</div>
+          <div class="cs-ass">
+            ${ass("Diretora", d.diretora)}
+            ${ass("Coordenadora Pedagógica", d.coord)}
+            ${ass("Orientadora Educacional", d.orient)}
+            <div>${'<div class="ln"></div>'.repeat(linhasProf - 1).replace(/<div class="ln"><\/div>/g, '<div class="ln extra"></div>')}<div class="ln"></div><div>Professores (as)</div><div>&nbsp;</div></div>
+          </div>
+        </div>
+      </td></tr></tbody></table>
+    </div>`;
+  await Promise.all($$("#print-root img").map((i) => (i.complete ? null : new Promise((r) => { i.onload = i.onerror = r; }))));
+  const titulo = document.title;
+  document.title = d.arq; // nome sugerido do PDF
   const fim = () => { document.title = titulo; window.removeEventListener("afterprint", fim); };
   window.addEventListener("afterprint", fim);
   toast('Na janela de impressão, escolha "Salvar como PDF".');
