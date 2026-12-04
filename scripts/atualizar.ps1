@@ -7,7 +7,7 @@
 # qualquer falha (sem internet, download incompleto...) mantém a versão atual.
 param(
   [string]$Dir = (Split-Path -Parent $PSScriptRoot),
-  [string]$ApiUrl = "https://api.github.com/repos/GustavoHBL/sistema-pareceres/releases/latest"
+  [string]$Repo = "GustavoHBL/sistema-pareceres"
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,9 +24,17 @@ if (Test-Path $arqVersao) { $local = (Get-Content $arqVersao -Raw).Trim() }
 
 Linha "Verificando se tem atualização..." "Cyan"
 
-# 1) Consulta a última versão publicada (espera no máximo ~5 segundos)
-try {
-  $req = [Net.HttpWebRequest]::Create($ApiUrl)
+# Código HTTP de um erro (403, 404...), ou $null se nem chegou a resposta (sem internet)
+function Status($erro) {
+  $s = $null
+  try { $s = [int]$erro.Exception.InnerException.Response.StatusCode } catch {}
+  if (-not $s) { try { $s = [int]$erro.Exception.Response.StatusCode } catch {} }
+  return $s
+}
+# Consulta à API do GitHub. Só é usada como reserva: sem login ela aceita
+# apenas 60 consultas por hora por rede (dava erro 403 nas escolas).
+function ConsultarApi {
+  $req = [Net.HttpWebRequest]::Create("https://api.github.com/repos/$Repo/releases/latest")
   $req.UserAgent = "SistemaPareceres"
   $req.Accept = "application/vnd.github+json"
   $req.Timeout = 5000
@@ -35,14 +43,66 @@ try {
   $leitor = New-Object IO.StreamReader($resp.GetResponseStream())
   $json = $leitor.ReadToEnd()
   $resp.Close()
-  $rel = $json | ConvertFrom-Json
+  return ($json | ConvertFrom-Json)
+}
+
+# 1) Descobre a última versão publicada (espera no máximo ~5 segundos)
+#    Pela página da Release: github.com/.../releases/latest redireciona para
+#    .../releases/tag/v1.2.3. Essa página não tem o limite de 60 por hora da API.
+$base = "https://github.com/$Repo/releases"
+$remota = $null
+$urlZip = $null
+$tamanho = 0
+$status = $null
+$semRelease = $false
+try {
+  $req = [Net.HttpWebRequest]::Create("$base/latest")
+  $req.UserAgent = "SistemaPareceres"
+  $req.AllowAutoRedirect = $false
+  $req.Timeout = 5000
+  $req.ReadWriteTimeout = 5000
+  $destino = $null
+  try {
+    $resp = $req.GetResponse()
+    $destino = $resp.Headers["Location"]
+    $resp.Close()
+  } catch {
+    # algumas versões do Windows tratam o redirecionamento como erro: lê o destino mesmo assim
+    $ex = $_.Exception
+    if ($ex.InnerException -and $ex.InnerException.Response) { $ex = $ex.InnerException }
+    if ($ex.Response) { $destino = $ex.Response.Headers["Location"] }
+    if (-not $destino) { throw }
+  }
+  if ($destino -match '/releases/tag/([^/?#]+)') {
+    $tag = [Uri]::UnescapeDataString($matches[1])
+    $remota = ($tag -replace '^[vV]', '').Trim()
+    $urlZip = "$base/download/$tag/SistemaPareceres-$tag.zip"
+  } else {
+    $semRelease = $true
+  }
 } catch {
-  $status = $null
-  try { $status = [int]$_.Exception.InnerException.Response.StatusCode } catch {}
-  if (-not $status) { try { $status = [int]$_.Exception.Response.StatusCode } catch {} }
-  if ($status -eq 404) {
-    Linha "Nenhuma versão publicada ainda. Abrindo a versão instalada ($local)." "Yellow"
-  } elseif ($status) {
+  $status = Status $_
+  # O GitHub respondeu, mas com erro: tenta a API como reserva
+  if ($status) {
+    try {
+      $rel = ConsultarApi
+      $remota = ($rel.tag_name -replace '^[vV]', '').Trim()
+      $asset = $rel.assets | Where-Object { $_.name -like "*.zip" } | Select-Object -First 1
+      if ($asset) { $urlZip = $asset.browser_download_url; $tamanho = [long]$asset.size }
+      $status = $null
+    } catch {
+      $s2 = Status $_
+      if ($s2 -eq 404) { $semRelease = $true; $status = $null } elseif ($s2) { $status = $s2 }
+    }
+  }
+}
+
+if ($semRelease) {
+  Linha "Nenhuma versão publicada ainda. Abrindo a versão instalada ($local)." "Yellow"
+  exit 0
+}
+if (-not $remota) {
+  if ($status) {
     Linha "Não foi possível verificar agora (código $status). Abrindo a versão instalada ($local)." "Yellow"
   } else {
     Linha "Sem conexão com a internet. Abrindo a versão instalada ($local)." "Yellow"
@@ -50,14 +110,12 @@ try {
   exit 0
 }
 
-$remota = ($rel.tag_name -replace '^[vV]', '').Trim()
 if ((Versao $remota) -le (Versao $local)) {
   Linha "Última versão já instalada ($local)." "Green"
   exit 0
 }
 
-$asset = $rel.assets | Where-Object { $_.name -like "*.zip" } | Select-Object -First 1
-if (-not $asset) {
+if (-not $urlZip) {
   Linha "A versão $remota ainda não tem pacote para instalar. Abrindo a versão instalada ($local)." "Yellow"
   exit 0
 }
@@ -76,13 +134,28 @@ function Progresso([int]$p) {
 try {
   Progresso 0
   # 2a) download: 0% a 80%
-  $r = [Net.HttpWebRequest]::Create($asset.browser_download_url)
-  $r.UserAgent = "SistemaPareceres"
-  $r.Timeout = 30000
-  $r.ReadWriteTimeout = 60000
-  $res = $r.GetResponse()
-  $total = [double]$res.ContentLength
-  if ($total -le 0) { $total = [double]$asset.size }
+  $abrir = {
+    param($url)
+    $r = [Net.HttpWebRequest]::Create($url)
+    $r.UserAgent = "SistemaPareceres"
+    $r.Timeout = 30000
+    $r.ReadWriteTimeout = 60000
+    return $r.GetResponse()
+  }
+  try {
+    $res = & $abrir $urlZip
+  } catch {
+    # o pacote da Release tem outro nome: procura o .zip pela API
+    if ((Status $_) -ne 404) { throw }
+    $rel = ConsultarApi
+    $asset = $rel.assets | Where-Object { $_.name -like "*.zip" } | Select-Object -First 1
+    if (-not $asset) { throw "a versão $remota não tem pacote .zip" }
+    $tamanho = [long]$asset.size
+    $res = & $abrir $asset.browser_download_url
+  }
+  if ($res.ContentLength -gt 0) { $tamanho = [long]$res.ContentLength }
+  $total = [double]$tamanho
+  if ($total -le 0) { $total = 13000000 }
   $entrada = $res.GetResponseStream()
   $saida = [IO.File]::Create($zip)
   $buf = New-Object byte[] 65536
@@ -94,7 +167,7 @@ try {
       Progresso ([math]::Min(80, [math]::Floor($lido * 80 / $total)))
     }
   } finally { $saida.Close(); $entrada.Close(); $res.Close() }
-  if ($asset.size -and (Get-Item $zip).Length -ne [long]$asset.size) { throw "download incompleto" }
+  if ($tamanho -gt 0 -and (Get-Item $zip).Length -ne $tamanho) { throw "download incompleto" }
 
   # 2b) abre o pacote numa pasta temporária: 80% a 85%
   Add-Type -AssemblyName System.IO.Compression.FileSystem
